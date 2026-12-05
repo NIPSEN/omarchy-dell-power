@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 import "PresentationModel.js" as Presentation
@@ -293,7 +294,7 @@ Column {
   BodyText {
     visible: !!(page.controller && page.controller.error)
     text: page.controller ? page.controller.error : ""
-    color: Color.urgent
+    color: Commons.Color.urgent
   }
 
   // A labelled block of settings; the label sits above tightly packed rows.
@@ -348,9 +349,9 @@ Column {
     width: parent.width
     implicitHeight: noticeText.implicitHeight + Style.space(16)
     radius: Style.cornerRadius
-    color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.08)
+    color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.08)
     border.width: 1
-    border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.35)
+    border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
     Text {
       id: noticeText
       anchors.centerIn: parent
@@ -376,9 +377,9 @@ Column {
     enabled: !!page.controller
     opacity: enabled ? 1 : 0.5
     activeFocusOnTab: true
-    color: activeFocus ? Style.focusFillFor(page.bar.foreground, Color.accent)
-      : rowMouse.containsMouse ? Style.hoverFillFor(page.bar.foreground, Color.accent) : "transparent"
-    borderSpec: activeFocus ? Border.controlSpec("focus", page.bar.foreground, Color.accent) : Border.none()
+    color: activeFocus ? Style.focusFillFor(page.bar.foreground, Commons.Color.accent)
+      : rowMouse.containsMouse ? Style.hoverFillFor(page.bar.foreground, Commons.Color.accent) : "transparent"
+    borderSpec: activeFocus ? Border.controlSpec("focus", page.bar.foreground, Commons.Color.accent) : Border.none()
     Behavior on color { ColorAnimation { duration: 100 } }
     Keys.onReturnPressed: settingRow.clicked()
     Keys.onEnterPressed: settingRow.clicked()

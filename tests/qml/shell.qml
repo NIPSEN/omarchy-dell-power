@@ -99,6 +99,8 @@ ShellRoot {
         fixture.stage = 1
       } else if (fixture.stage === 1 && c.fans.length) {
         fixture.check(c.samplingSensors && c.fans[0].rpm === 2300 && c.temps.length === 1, "enabled visible sensor stream reaches frontend")
+        fixture.check(c.samplingHistory && c.usageHistory === null && !fixture.panels[0].historyReady,
+          "battery history stays hidden without Omarchy's usage file")
         fixture.panels[0].close()
         fixture.check(c.samplingSensors, "closing one panel retains shared sampling for another")
         c.setFeature("telemetry", true, false)

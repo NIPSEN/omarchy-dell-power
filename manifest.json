@@ -32,6 +32,8 @@
       "systemProfilesVisible": true,
       "batteryDetailsEnabled": true,
       "batteryDetailsVisible": false,
+      "batteryHistoryEnabled": true,
+      "batteryHistoryVisible": true,
       "usbEnabled": true,
       "usbVisible": true,
       "fanBoostEnabled": true,
@@ -127,6 +129,16 @@
         "key": "batteryDetailsVisible",
         "type": "boolean",
         "label": "batteryDetailsVisible"
+      },
+      {
+        "key": "batteryHistoryEnabled",
+        "type": "boolean",
+        "label": "batteryHistoryEnabled"
+      },
+      {
+        "key": "batteryHistoryVisible",
+        "type": "boolean",
+        "label": "batteryHistoryVisible"
       },
       {
         "key": "usbEnabled",

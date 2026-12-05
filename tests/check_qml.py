@@ -103,6 +103,20 @@ def prepare(directory, fixture="shell.qml"):
     controller.write_text(text)
     for name in ('home', 'state', 'config', 'cache', 'runtime'):
         (root / name).mkdir(mode=0o700)
+    if fixture == 'ui.qml':
+        # Omarchy's battery service (4.6+) records the last 24 hours; the panel
+        # reads what it saves. Hours ago -> (level, plugged s, screen s, used %).
+        # A night asleep leaves 16..13 unrecorded; 9h 30m screen-on, 69% used.
+        now = int(time.time())
+        hour = now - now % 3600
+        tallies = {19: (96, 0, 1800, 0), 18: (88, 0, 3600, 8), 17: (79, 0, 1800, 9), 12: (71, 0, 600, 1),
+                   11: (62, 0, 3600, 9), 10: (54, 0, 3600, 8), 9: (47, 0, 1800, 7), 8: (52, 1800, 1800, 2),
+                   7: (70, 3600, 0, 0), 6: (80, 3600, 0, 0), 5: (80, 3600, 1800, 0), 4: (74, 1200, 3600, 6),
+                   3: (66, 0, 3600, 8), 2: (61, 0, 1800, 5), 1: (55, 0, 3600, 6), 0: (60, 1500, 1200, 0)}
+        usage = root / 'state/omarchy/battery/usage.json'
+        usage.parent.mkdir(parents=True)
+        usage.write_text(json.dumps({str(hour - ago * 3600): {'screen': screen, 'plugged': plugged, 'used': used, 'level': level}
+                                     for ago, (level, plugged, screen, used) in tallies.items()}) + '\n')
     if fixture == 'automation.qml':
         snapshot = root / 'state/dell-power/snapshots.json'
         snapshot.parent.mkdir(mode=0o700)
@@ -210,7 +224,7 @@ def run_ui_fixture():
                                       'charge-thresholds', 'charge-protect', 'profile'} for c in commands)
         destination = Path('/tmp/dell-power-ui-review')
         destination.mkdir(exist_ok=True)
-        for name in ('main.png', 'main-expanded.png', 'main-optional.png', 'settings.png', 'settings-policies.png', 'settings-advanced.png'):
+        for name in ('main.png', 'main-history.png', 'main-expanded.png', 'main-optional.png', 'settings.png', 'settings-policies.png', 'settings-advanced.png'):
             shutil.copy2(root / name, destination / name)
         print('Rendered UI checks passed: ' + str(len(evidence['passed'])) + ' assertions; previews: ' + str(destination))
         for label in evidence['passed']: print('  PASS ' + label)

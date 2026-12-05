@@ -25,7 +25,8 @@ Column {
   function available(name) {
     if (!controller) return false
     if (name === "systemProfiles") return controller.profiles.length > 0
-    if (name === "batteryDetails") return true
+    // Readings that need no helper.
+    if (name === "batteryDetails" || name === "batteryHistory") return true
     if (name === "automation" || name === "saver") return available("thermal") && available("systemProfiles")
     return !!(controller.helperCompatible && caps[name])
   }
@@ -116,6 +117,13 @@ Column {
       description: "Health, capacity, temperature."
       checked: page.enabledFeature("batteryDetails") && page.shownFeature("batteryDetails")
       onClicked: page.toggleOptional("batteryDetails")
+    }
+    SettingRow {
+      objectName: "historySetting"
+      label: "Battery History"
+      description: "Last 24 hours, as Omarchy records it."
+      checked: page.enabledFeature("batteryHistory") && page.shownFeature("batteryHistory")
+      onClicked: page.toggleOptional("batteryHistory")
     }
     SettingRow {
       objectName: "telemetrySetting"

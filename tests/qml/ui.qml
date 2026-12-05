@@ -91,6 +91,35 @@ ShellRoot {
         input.mouseMove(marker, -100, -100)
         fixture.capture("main.png")
         fixture.settle = 3
+        fixture.stage = 17
+      } else if (fixture.stage === 17) {
+        // Omarchy's 24-hour history, read from the fixture's usage.json.
+        var history = fixture.find(panel, "historySection")
+        var yOf = function(item) { return item.mapToItem(null, 0, 0).y }
+        fixture.check(history && history.visible && panel.historyReady
+          && yOf(fixture.find(panel, "capacityStat")) < yOf(history) && yOf(history) < yOf(fixture.find(panel, "profile-power-saver")),
+          "battery history sits between the stats and the power profile, as upstream")
+        var columns = panel.usage.columns
+        fixture.check(columns.length === 24 && columns[23].measured && columns[23].level === 67,
+          "a recording current hour shows the battery level now")
+        fixture.check(columns[0].level === -1 && !columns[9].measured && columns[9].level > 71 && columns[9].level < 79,
+          "hours before the first reading stay empty and hours asleep sit on the line")
+        fixture.check(fixture.find(panel, "screenOnStat").value === "9h 30m" && fixture.find(panel, "usedStat").value === "69%",
+          "screen-on time and battery used add up the recorded hours")
+        var chart = fixture.find(panel, "historyMouse")
+        input.mouseMove(chart, (5 + 0.5) * chart.width / 24, chart.height / 2)
+        fixture.settle = 1
+        fixture.stage = 18
+      } else if (fixture.stage === 18) {
+        var tip = fixture.find(panel, "historyTip")
+        fixture.check(tip.visible && /^\d\d:\d\d – \d\d:\d\d used 8%$/.test(tip.text),
+          "hovering an hour names its time and the battery it used")
+        fixture.capture("main-history.png")
+        fixture.settle = 3
+        fixture.stage = 19
+      } else if (fixture.stage === 19) {
+        input.mouseMove(fixture.find(panel, "historyMouse"), -100, -100)
+        fixture.check(!fixture.find(panel, "historyTip").visible, "the hour tooltip leaves with the pointer")
         fixture.stage = 9
       } else if (fixture.stage === 9) {
         var marker = fixture.find(panel, "thresholdMouse")
@@ -193,12 +222,21 @@ ShellRoot {
         fixture.check(c.settings.powerFlowEnabled && c.settings.powerFlowVisible, "power flow switch enables sampling and the flow section")
         input.mouseClick(flow, flow.width / 2, flow.height / 2)
         fixture.check(!c.settings.powerFlowEnabled && !c.settings.powerFlowVisible, "power flow switch stops and hides the flow section")
+        var historySwitch = fixture.find(panel, "historySetting")
+        fixture.check(historySwitch.checked && c.samplingHistory, "battery history is shown by default")
+        input.mouseClick(historySwitch, historySwitch.width / 2, historySwitch.height / 2)
+        fixture.check(!c.settings.batteryHistoryVisible && !c.samplingHistory && c.usageHistory === null && !panel.historyReady,
+          "hiding battery history stops reading and clears it")
+        input.mouseClick(historySwitch, historySwitch.width / 2, historySwitch.height / 2)
+        fixture.check(c.settings.batteryHistoryVisible && c.samplingHistory, "showing battery history resumes reading")
         c.setFeature("saver", true, false)
         c.setFeature("automation", true, false)
         fixture.find(panel, "advancedSettingsHeader").clicked()
         fixture.settle = 2
         fixture.stage = 3
       } else if (fixture.stage === 3) {
+        // FileView loads a new path in the background.
+        fixture.check(c.usageHistory !== null && panel.historyReady, "re-shown battery history is read again")
         fixture.check(scroll.scrollable, "expanded settings scroll inside the capped panel")
         fixture.capture("settings-policies.png")
         fixture.settle = 3

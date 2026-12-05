@@ -7,6 +7,9 @@ for (const k of ["automation", "saver", "brightness", "telemetry", "powerFlow"])
 }
 assert.equal(defaults.chargingEnabled, true);
 assert.equal(defaults.batteryDetailsVisible, false);
+// Upstream's panel shows its history; it costs no helper and no process.
+assert.equal(defaults.batteryHistoryEnabled, true);
+assert.equal(defaults.batteryHistoryVisible, true);
 const one = {
   id: "io.github.nipsen.dell-power",
   showPercentage: true,

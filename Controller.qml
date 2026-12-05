@@ -71,6 +71,14 @@ Item {
   readonly property bool anyOpen: Object.keys(panels).some(function(k) {return panels[k] === true})
   readonly property bool samplingSensors: anyOpen && featureVisible("telemetry") && can("telemetry")
   readonly property bool samplingFlow: anyOpen && featureVisible("powerFlow") && can("powerFlow")
+  // Omarchy's battery service records the last 24 hours (Model.parseUsage);
+  // the file it saves is read only while a panel shows the history.
+  readonly property bool samplingHistory: anyOpen && featureVisible("batteryHistory")
+  readonly property string usagePath: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state")
+    + "/omarchy/battery/usage.json"
+  // {hours, at}, or null while nothing readable was found.
+  property var usageHistory: null
+  onSamplingHistoryChanged: if (!samplingHistory) usageHistory = null
 
   function featureEnabled(name) { return settings[name + "Enabled"] === true }
   function featureVisible(name) { return settings[name + "Visible"] === true }
@@ -162,6 +170,13 @@ Item {
     if (!statusProc.running && !busy) statusProc.running = true
     if (!batteryProc.running) batteryProc.running = true
     if (!profilesProc.running) profilesProc.running = true
+    if (samplingHistory) usageFile.reload()
+  }
+  function acceptUsage(text) {
+    if (!samplingHistory) return
+    var at = Math.floor(Date.now() / 1000)
+    var hours = Model.parseUsage(text, at)
+    usageHistory = hours ? {hours: hours, at: at} : null
   }
   // Two sources report profiles in different orders (the helper sorts them,
   // the Omarchy list does not). Keep one canonical order and reassign only on
@@ -517,7 +532,7 @@ Item {
     function diagnostics(): string {
       return JSON.stringify({loaded: root.loaded, probed: root.probed, helperCompatible: root.helperCompatible,
         busy: root.busy, queueLength: root.queue.length, panelCount: Object.keys(root.panels).length,
-        anyOpen: root.anyOpen, samplingSensors: root.samplingSensors, samplingFlow: root.samplingFlow,
+        anyOpen: root.anyOpen, samplingSensors: root.samplingSensors, samplingFlow: root.samplingFlow, samplingHistory: root.samplingHistory,
         sensorSamples: root.sensorSamples, flowSamples: root.flowSamples, fans: root.fans, temps: root.temps,
         powerChain: root.powerChain, settings: root.settings, status: root.status, ownership: root.ownership,
         policyReason: root.policyReason, policyState: root.policyState, onBattery: UPower.onBattery,
@@ -645,6 +660,15 @@ Item {
     watchChanges: true; printErrors: false
     onLoaded: root.loadCanonical(text())
     onFileChanged: reload()
+  }
+  // Read whole on every refresh rather than watched: the service replaces the
+  // file a few times an hour, and the panel only needs it while it is open.
+  FileView {
+    id: usageFile
+    path: root.samplingHistory ? root.usagePath : ""
+    blockAllReads: true; printErrors: false
+    onLoaded: root.acceptUsage(text())
+    onLoadFailed: root.usageHistory = null
   }
   Timer {
     interval: 100; repeat: true

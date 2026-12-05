@@ -5,6 +5,7 @@ var FEATURES = [
   { name: "systemProfiles", label: "System Power Profiles" },
   { name: "thermal", label: "Dell Thermal Modes" },
   { name: "batteryDetails", label: "Battery Details" },
+  { name: "batteryHistory", label: "Battery History" },
   { name: "usb", label: "USB Power Options" },
   { name: "fanBoost", label: "Alienware Fan Boost" },
   { name: "telemetry", label: "Fans & Temperatures" },

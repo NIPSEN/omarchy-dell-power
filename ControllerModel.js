@@ -5,6 +5,7 @@ var featureDefaults = {
   thermal: [true, true],
   systemProfiles: [true, true],
   batteryDetails: [true, false],
+  batteryHistory: [true, true],
   usb: [true, true],
   fanBoost: [true, true],
   telemetry: [false, false],

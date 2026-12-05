@@ -134,6 +134,16 @@ function dellStepEnd(value, start, delta, step) {
   return dellClampEnd(cur + delta * step, start)
 }
 
+// A duration in the form Omarchy's battery status uses: "<1m", "45m", "3h",
+// "2h 5m".
+function durationText(minutes) {
+  var m = Math.round(Number(minutes))
+  if (!isFinite(m)) return ""
+  if (m < 1) return "<1m"
+  if (m < 60) return m + "m"
+  return Math.floor(m / 60) + "h" + (m % 60 ? " " + (m % 60) + "m" : "")
+}
+
 // Estimated time until the battery reaches the stop threshold while charging.
 // Returns "" when the estimate is not meaningful (above the threshold,
 // no meaningful rate, missing inputs).
@@ -146,10 +156,42 @@ function timeToThresholdText(endPercent, fraction, sizeWh, rateW) {
   if (frac >= end / 100) return ""
   if (rate <= 0.5) return ""
   if (size <= 0) return ""
-  var minutes = Math.round((end / 100 - frac) * size / rate * 60)
-  if (minutes < 1) return "<1m"
-  if (minutes < 60) return minutes + "m"
-  return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m"
+  return durationText((end / 100 - frac) * size / rate * 60)
+}
+
+// The percent the firmware charges up to. Dell applies the start/stop
+// thresholds only in Custom mode, yet the kernel and UPower keep reporting
+// them in every mode, so a count to that threshold is wrong anywhere else:
+// Standard, Express and Adaptive charge to 100%. Primarily AC Use stops at a
+// ceiling of its own that nothing reports, and an unknown mode has no known
+// target either; both return null.
+function chargeTargetPercent(dellStatus) {
+  var s = dellStatus || {}
+  if (s.mode === "Custom") return s.hasThresholds && isFinite(Number(s.end)) ? Number(s.end) : null
+  if (s.mode === "Standard" || s.mode === "Express" || s.mode === "Adaptive") return 100
+  return null
+}
+
+// Time left while the battery drains, or time to targetPercent while it
+// charges, worked out from UPower's own readings. UPower turns a battery that
+// reports charge and current into energy and power with one nominal voltage,
+// so the division holds whatever the pack voltage is; dividing that energy by
+// the live volts-times-amps reads short by as much as the pack sits above its
+// nominal voltage (about 12% while charging). UPower's rate is also averaged,
+// so a burst of load doesn't swing the time left by hours. Returns "" when
+// there is no meaningful estimate.
+function batteryTimeText(device, states, targetPercent) {
+  var d = device || {}
+  var s = states || {}
+  if (!d.isPresent) return ""
+  var energy = Number(d.energy)
+  var capacity = Number(d.energyCapacity)
+  var rate = Math.abs(Number(d.changeRate))
+  if (!isFinite(energy) || !isFinite(rate) || energy < 0 || rate <= 0.5) return ""
+  if (d.state === s.Discharging) return durationText(energy / rate * 60)
+  if (d.state !== s.Charging || targetPercent === null || targetPercent === undefined) return ""
+  if (!isFinite(capacity) || capacity <= 0) return ""
+  return timeToThresholdText(targetPercent, energy / capacity, capacity, rate)
 }
 
 // end for a given start, adjusted to preserve the invariant.
@@ -369,6 +411,129 @@ function parseDellStatus(raw) {
   }
 }
 
+// ---------- Battery history ----------
+// Omarchy's battery service (4.6 and later) keeps the last 24 hours in
+// $XDG_STATE_HOME/omarchy/battery/usage.json: one tally per hour, keyed by the
+// hour's start in epoch seconds, of the seconds the screen was on, the seconds
+// on external power, the battery used and the last level it saw. Plugins
+// cannot reach that service, so the panel reads the file it saves. The file is
+// another program's state: only the window's 24 hours are looked up, and only
+// numbers inside their ranges are kept. null means nothing readable.
+var USAGE_MAX_CHARS = 65536
+
+function usageSeconds(value) {
+  return typeof value === "number" && isFinite(value) ? Math.max(0, Math.min(3600, value)) : 0
+}
+
+function parseUsage(text, nowSeconds) {
+  var raw = String(text === undefined || text === null ? "" : text)
+  if (raw.length === 0 || raw.length > USAGE_MAX_CHARS) return null
+  var parsed
+  try { parsed = JSON.parse(raw) } catch (e) { return null }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
+  var current = nowSeconds - nowSeconds % 3600
+  var hours = {}
+  for (var i = 0; i < 24; i++) {
+    var start = current - i * 3600
+    var hour = Object.prototype.hasOwnProperty.call(parsed, String(start)) ? parsed[String(start)] : null
+    if (!hour || typeof hour !== "object" || Array.isArray(hour)) continue
+    var tally = {
+      screen: usageSeconds(hour.screen),
+      plugged: usageSeconds(hour.plugged),
+      used: typeof hour.used === "number" && isFinite(hour.used) ? Math.max(0, Math.min(100, hour.used)) : 0
+    }
+    if (typeof hour.level === "number" && isFinite(hour.level) && hour.level >= 0 && hour.level <= 100) tally.level = hour.level
+    hours[start] = tally
+  }
+  return hours
+}
+
+// The service saves on its first check of every hour, and it checks every
+// 30 s, so a running recorder has saved the current hour, or for the first
+// moments of a new hour the one before. A file without either has no writer.
+function usageRecording(hours, nowSeconds) {
+  if (!hours) return false
+  var current = nowSeconds - nowSeconds % 3600
+  return !!hours[current] || (nowSeconds - current < 90 && !!hours[current - 3600])
+}
+
+// The last 24 hours, oldest first, as Omarchy's own power panel draws them.
+// An hour with no level of its own (asleep or off) sits on the line between
+// its neighbours, marked unmeasured; `change` is the level against the hour
+// before, and `used` adds up the drops the service counted. Between hours
+// the service saves only when the power source or the screen changes, so
+// while it records, the current hour takes liveLevel (0..100) instead of a
+// level that can be most of an hour old.
+function usageChart(hours, nowSeconds, liveLevel) {
+  var tallies = hours || {}
+  var current = nowSeconds - nowSeconds % 3600
+  var columns = []
+  for (var i = 23; i >= 0; i--) {
+    var start = current - i * 3600
+    var hour = tallies[start] || {}
+    columns.push({
+      start: start,
+      level: typeof hour.level === "number" ? hour.level : -1,
+      measured: typeof hour.level === "number",
+      screen: Math.min(3600, hour.screen || 0),
+      plugged: Math.min(3600, hour.plugged || 0),
+      change: 0
+    })
+  }
+  if (typeof liveLevel === "number" && isFinite(liveLevel) && usageRecording(hours, nowSeconds)) {
+    columns[23].level = Math.max(0, Math.min(100, liveLevel))
+    columns[23].measured = true
+  }
+
+  var before = -1
+  var measured = 0
+  for (var c = 0; c < columns.length; c++) {
+    if (!columns[c].measured) continue
+    measured++
+    if (before >= 0) {
+      for (var gap = before + 1; gap < c; gap++)
+        columns[gap].level = columns[before].level + (columns[c].level - columns[before].level) * (gap - before) / (c - before)
+    }
+    before = c
+  }
+
+  var screen = 0
+  var used = 0
+  for (var n = 0; n < columns.length; n++) {
+    screen += columns[n].screen
+    used += (tallies[columns[n].start] || {}).used || 0
+    if (n > 0 && columns[n - 1].level >= 0 && columns[n].level >= 0)
+      columns[n].change = columns[n].level - columns[n - 1].level
+  }
+  return { columns: columns, screen: screen, used: used, measured: measured }
+}
+
+// "14:00 – 15:00 used 7%": the hovered hour and how far its level moved. A
+// single-digit change keeps a decimal, unless that decimal is zero.
+function usageHourText(column, from, to) {
+  if (!column) return ""
+  var range = from + " – " + to
+  var change = Math.abs(column.change) < 9.95 ? Math.round(column.change * 10) / 10 : Math.round(column.change)
+  if (column.level < 0 || change === 0) return range
+  var amount = Math.abs(change).toFixed(change % 1 === 0 ? 0 : 1) + "%"
+  return range + (change > 0 ? " gained " : " used ") + amount
+}
+
+// Local wall-clock time of an epoch second: "14:00" ("14:30" in zones a half
+// hour off the hours the service counts in).
+function clockText(seconds) {
+  var d = new Date(seconds * 1000)
+  var pad = function (n) { return (n < 10 ? "0" : "") + n }
+  return pad(d.getHours()) + ":" + pad(d.getMinutes())
+}
+
+// Screen-on time over the window: "0m", "45m", "3h", "2h 5m".
+function usageDurationText(seconds) {
+  var minutes = Math.round(Number(seconds) / 60)
+  if (!isFinite(minutes) || minutes <= 0) return "0m"
+  return durationText(minutes)
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     clampIndex: clampIndex,
@@ -391,7 +556,10 @@ if (typeof module !== "undefined") {
     dellClampEnd: dellClampEnd,
     dellStepStart: dellStepStart,
     dellStepEnd: dellStepEnd,
+    durationText: durationText,
     timeToThresholdText: timeToThresholdText,
+    chargeTargetPercent: chargeTargetPercent,
+    batteryTimeText: batteryTimeText,
     dellEndForStart: dellEndForStart,
     THERMAL_ORDER: THERMAL_ORDER,
     thermalChoices: thermalChoices,
@@ -410,6 +578,12 @@ if (typeof module !== "undefined") {
     fanFraction: fanFraction,
     boostPercent: boostPercent,
     parseDellStatus: parseDellStatus,
-    parsePowerChain: parsePowerChain
+    parsePowerChain: parsePowerChain,
+    parseUsage: parseUsage,
+    usageRecording: usageRecording,
+    usageChart: usageChart,
+    usageHourText: usageHourText,
+    clockText: clockText,
+    usageDurationText: usageDurationText
   }
 }

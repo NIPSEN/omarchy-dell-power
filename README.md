@@ -13,6 +13,20 @@ boost (Alienware x16 R2 tested).
 ## Features
 
 - Battery percentage, state, size and cycle count
+- **Battery history** — the last 24 hours as Omarchy 4.6's own power panel
+  charts them: one column per hour for the battery level (dimmed where the
+  laptop slept and the level is only the line between two readings), a strip
+  for the time on AC, and the screen-on time and battery used over the day.
+  Hover a column for its hour and how much battery it used or gained.
+  Omarchy's `omarchy.battery` service records these hours, but plugins cannot
+  reach that service, so the panel reads the file it saves
+  (`~/.local/state/omarchy/battery/usage.json`) while the panel is open. The
+  service saves that file once an hour and when the power source or the
+  screen changes, so the current hour's bar shows the battery level now while
+  its AC strip and the day's totals can trail the stock panel by up to an
+  hour. Without the file (Omarchy before 4.6) the section stays hidden; if
+  the service stops recording, the chart keeps the hours it saved and then
+  reads "Nothing recorded in the last 24 hours."
 - AC/battery power profiles (power-profiles-daemon)
 - **Power flow chain** — live energy flow with a fixed layout:
   `[Source: adapter W] ⇄ [Components: CPU / iGPU / RAM / Other] ⇄ [Battery: ±W]`.

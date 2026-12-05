@@ -369,6 +369,130 @@ function parseDellStatus(raw) {
   }
 }
 
+// ---------- Battery history ----------
+// Omarchy's battery service (4.6 and later) keeps the last 24 hours in
+// $XDG_STATE_HOME/omarchy/battery/usage.json: one tally per hour, keyed by the
+// hour's start in epoch seconds, of the seconds the screen was on, the seconds
+// on external power, the battery used and the last level it saw. Plugins
+// cannot reach that service, so the panel reads the file it saves. The file is
+// another program's state: only the window's 24 hours are looked up, and only
+// numbers inside their ranges are kept. null means nothing readable.
+var USAGE_MAX_CHARS = 65536
+
+function usageSeconds(value) {
+  return typeof value === "number" && isFinite(value) ? Math.max(0, Math.min(3600, value)) : 0
+}
+
+function parseUsage(text, nowSeconds) {
+  var raw = String(text === undefined || text === null ? "" : text)
+  if (raw.length === 0 || raw.length > USAGE_MAX_CHARS) return null
+  var parsed
+  try { parsed = JSON.parse(raw) } catch (e) { return null }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
+  var current = nowSeconds - nowSeconds % 3600
+  var hours = {}
+  for (var i = 0; i < 24; i++) {
+    var start = current - i * 3600
+    var hour = Object.prototype.hasOwnProperty.call(parsed, String(start)) ? parsed[String(start)] : null
+    if (!hour || typeof hour !== "object" || Array.isArray(hour)) continue
+    var tally = {
+      screen: usageSeconds(hour.screen),
+      plugged: usageSeconds(hour.plugged),
+      used: typeof hour.used === "number" && isFinite(hour.used) ? Math.max(0, Math.min(100, hour.used)) : 0
+    }
+    if (typeof hour.level === "number" && isFinite(hour.level) && hour.level >= 0 && hour.level <= 100) tally.level = hour.level
+    hours[start] = tally
+  }
+  return hours
+}
+
+// The service saves on its first check of every hour, and it checks every
+// 30 s, so a running recorder has saved the current hour, or for the first
+// moments of a new hour the one before. A file without either has no writer.
+function usageRecording(hours, nowSeconds) {
+  if (!hours) return false
+  var current = nowSeconds - nowSeconds % 3600
+  return !!hours[current] || (nowSeconds - current < 90 && !!hours[current - 3600])
+}
+
+// The last 24 hours, oldest first, as Omarchy's own power panel draws them.
+// An hour with no level of its own (asleep or off) sits on the line between
+// its neighbours, marked unmeasured; `change` is the level against the hour
+// before, and `used` adds up the drops the service counted. Between hours
+// the service saves only when the power source or the screen changes, so
+// while it records, the current hour takes liveLevel (0..100) instead of a
+// level that can be most of an hour old.
+function usageChart(hours, nowSeconds, liveLevel) {
+  var tallies = hours || {}
+  var current = nowSeconds - nowSeconds % 3600
+  var columns = []
+  for (var i = 23; i >= 0; i--) {
+    var start = current - i * 3600
+    var hour = tallies[start] || {}
+    columns.push({
+      start: start,
+      level: typeof hour.level === "number" ? hour.level : -1,
+      measured: typeof hour.level === "number",
+      screen: Math.min(3600, hour.screen || 0),
+      plugged: Math.min(3600, hour.plugged || 0),
+      change: 0
+    })
+  }
+  if (typeof liveLevel === "number" && isFinite(liveLevel) && usageRecording(hours, nowSeconds)) {
+    columns[23].level = Math.max(0, Math.min(100, liveLevel))
+    columns[23].measured = true
+  }
+
+  var before = -1
+  var measured = 0
+  for (var c = 0; c < columns.length; c++) {
+    if (!columns[c].measured) continue
+    measured++
+    if (before >= 0) {
+      for (var gap = before + 1; gap < c; gap++)
+        columns[gap].level = columns[before].level + (columns[c].level - columns[before].level) * (gap - before) / (c - before)
+    }
+    before = c
+  }
+
+  var screen = 0
+  var used = 0
+  for (var n = 0; n < columns.length; n++) {
+    screen += columns[n].screen
+    used += (tallies[columns[n].start] || {}).used || 0
+    if (n > 0 && columns[n - 1].level >= 0 && columns[n].level >= 0)
+      columns[n].change = columns[n].level - columns[n - 1].level
+  }
+  return { columns: columns, screen: screen, used: used, measured: measured }
+}
+
+// "14:00 – 15:00 used 7%": the hovered hour and how far its level moved. A
+// single-digit change keeps a decimal, unless that decimal is zero.
+function usageHourText(column, from, to) {
+  if (!column) return ""
+  var range = from + " – " + to
+  var change = Math.abs(column.change) < 9.95 ? Math.round(column.change * 10) / 10 : Math.round(column.change)
+  if (column.level < 0 || change === 0) return range
+  var amount = Math.abs(change).toFixed(change % 1 === 0 ? 0 : 1) + "%"
+  return range + (change > 0 ? " gained " : " used ") + amount
+}
+
+// Local wall-clock time of an epoch second: "14:00" ("14:30" in zones a half
+// hour off the hours the service counts in).
+function clockText(seconds) {
+  var d = new Date(seconds * 1000)
+  var pad = function (n) { return (n < 10 ? "0" : "") + n }
+  return pad(d.getHours()) + ":" + pad(d.getMinutes())
+}
+
+// Screen-on time over the window: "0m", "45m", "3h", "2h 5m".
+function usageDurationText(seconds) {
+  var minutes = Math.round(Number(seconds) / 60)
+  if (!isFinite(minutes) || minutes <= 0) return "0m"
+  if (minutes < 60) return minutes + "m"
+  return Math.floor(minutes / 60) + "h" + (minutes % 60 ? " " + (minutes % 60) + "m" : "")
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     clampIndex: clampIndex,
@@ -410,6 +534,12 @@ if (typeof module !== "undefined") {
     fanFraction: fanFraction,
     boostPercent: boostPercent,
     parseDellStatus: parseDellStatus,
-    parsePowerChain: parsePowerChain
+    parsePowerChain: parsePowerChain,
+    parseUsage: parseUsage,
+    usageRecording: usageRecording,
+    usageChart: usageChart,
+    usageHourText: usageHourText,
+    clockText: clockText,
+    usageDurationText: usageDurationText
   }
 }

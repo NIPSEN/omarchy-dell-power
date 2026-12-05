@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.UPower
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -185,6 +186,7 @@ Panel {
     if (!batteryProc.running) batteryProc.running = true
     if (!profilesProc.running) profilesProc.running = true
     if (!systemProc.running) systemProc.running = true
+    if (opened && usageFile.path !== "") usageFile.reload()
   }
 
   function updateKeyValue(raw, targetName) {
@@ -417,6 +419,24 @@ Panel {
     return "none"
   }
 
+  // ---------- Battery history ----------
+  // Omarchy's battery service (4.6 and later) records the last 24 hours, but
+  // plugins cannot reach the service, so while the panel is open it reads the
+  // file the service saves. null hides the section (no file, or Omarchy
+  // before 4.6).
+  readonly property string usagePath: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/battery/usage.json"
+  property var usageHistory: null
+  readonly property bool historyReady: usageHistory !== null && batteryPresent
+  readonly property var usage: Model.usageChart(usageHistory ? usageHistory.hours : null,
+    usageHistory ? usageHistory.at : 0, Math.round(batteryFraction * 1000) / 10)
+
+  function acceptUsage(text) {
+    if (!opened) return
+    var at = Math.floor(Date.now() / 1000)
+    var hours = Model.parseUsage(text, at)
+    usageHistory = hours ? { hours: hours, at: at } : null
+  }
+
   IpcHandler {
     target: "io.github.nipsen.dell-power"
 
@@ -566,6 +586,16 @@ Panel {
     id: setupCopiedTimer
     interval: 1500
     onTriggered: root.setupCopied = false
+  }
+
+  // Read only while the panel is open: on opening, then with every refresh.
+  FileView {
+    id: usageFile
+    path: root.opened ? root.usagePath : ""
+    blockAllReads: true
+    printErrors: false
+    onLoaded: root.acceptUsage(text())
+    onLoadFailed: root.usageHistory = null
   }
 
   Timer { interval: 5000; running: root.opened; repeat: true; onTriggered: { root.refresh(); root.refreshDell(); root.refreshPowerChain() } }
@@ -980,6 +1010,143 @@ Panel {
                   : (root.powerChain && root.powerChain.batteryW !== null
                     ? root.signedWatt(root.powerChain.batteryW)
                     : (root.batteryInfo.rate || "")))
+            }
+          }
+        }
+
+        // ---------- Battery history: the last 24 hours ----------
+        // Omarchy's own chart, drawn from the tallies its battery service saves.
+        PanelSeparator {
+          foreground: root.bar.foreground
+          visible: root.historyReady
+        }
+
+        Column {
+          id: usageSection
+          objectName: "historySection"
+          width: parent.width
+          spacing: Style.space(10)
+          visible: root.historyReady
+
+          readonly property bool empty: root.usage.measured === 0
+          readonly property int hoveredIndex: chartMouse.containsMouse
+            ? Math.max(0, Math.min(23, Math.floor(chartMouse.mouseX / usageChart.slot))) : -1
+          readonly property var hovered: hoveredIndex >= 0 ? root.usage.columns[hoveredIndex] : null
+
+          PanelSectionHeader {
+            text: "BATTERY HISTORY"
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+          }
+
+          InfoLabel {
+            visible: usageSection.empty
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Nothing recorded in the last 24 hours."
+          }
+
+          // One column per hour, oldest first: the level as a bar (dimmed
+          // where it is only the line between two readings) over a strip for
+          // the part of the hour on external power.
+          Item {
+            id: usageChart
+            objectName: "historyChart"
+            visible: !usageSection.empty
+            width: parent.width
+            implicitHeight: levelHeight + Style.space(3) + stripHeight
+
+            readonly property real slot: width / 24
+            readonly property int levelHeight: Style.space(36)
+            readonly property int stripHeight: Style.space(3)
+
+            // Counted rather than listed: every read hands a new array, and a
+            // listed model would rebuild all 24 columns each time.
+            Repeater {
+              model: 24
+
+              Item {
+                id: hourColumn
+                required property int index
+                readonly property var hour: root.usage.columns[index]
+
+                x: Math.round(index * usageChart.slot)
+                width: Math.round((index + 1) * usageChart.slot) - x - 1
+                height: usageChart.implicitHeight
+
+                Rectangle {
+                  visible: usageSection.hoveredIndex === hourColumn.index
+                  x: -1
+                  y: -Style.space(2)
+                  width: parent.width + 2
+                  height: parent.height + Style.space(4)
+                  radius: Style.space(2)
+                  color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.14)
+                }
+
+                Rectangle {
+                  visible: hourColumn.hour.level >= 0
+                  width: parent.width
+                  height: Math.max(1, Math.round(usageChart.levelHeight * hourColumn.hour.level / 100))
+                  y: usageChart.levelHeight - height
+                  radius: 1
+                  color: root.bar.foreground
+                  opacity: hourColumn.hour.measured ? 0.9 : 0.3
+                }
+
+                Rectangle {
+                  y: usageChart.implicitHeight - height
+                  width: parent.width
+                  height: usageChart.stripHeight
+                  color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.12)
+
+                  Rectangle {
+                    width: Math.round(parent.width * hourColumn.hour.plugged / 3600)
+                    height: parent.height
+                    color: Commons.Color.accent
+                  }
+                }
+              }
+            }
+
+            // Hover only: the chart takes no clicks.
+            MouseArea {
+              id: chartMouse
+              objectName: "historyMouse"
+              anchors.fill: parent
+              hoverEnabled: true
+              acceptedButtons: Qt.NoButton
+            }
+
+            // Follows the hovered hour: its time and how far the level moved.
+            HoverTip {
+              objectName: "historyTip"
+              visible: usageSection.hovered !== null
+              centerX: (usageSection.hoveredIndex + 0.5) * usageChart.slot
+              text: usageSection.hovered
+                ? Model.usageHourText(usageSection.hovered, Model.clockText(usageSection.hovered.start),
+                  Model.clockText(usageSection.hovered.start + 3600))
+                : ""
+            }
+          }
+
+          Row {
+            visible: !usageSection.empty
+            width: parent.width
+            spacing: Style.space(20)
+
+            InfoPair {
+              objectName: "screenOnStat"
+              width: (parent.width - parent.spacing) / 2
+              label: "Screen on (24h)"
+              value: Model.usageDurationText(root.usage.screen)
+            }
+
+            InfoPair {
+              objectName: "usedStat"
+              width: (parent.width - parent.spacing) / 2
+              label: "Used (24h)"
+              value: Math.round(root.usage.used) + "%"
             }
           }
         }
@@ -1746,6 +1913,36 @@ Panel {
           }
         }
       }
+    }
+  }
+
+  // A tooltip drawn inside the panel, styled like the threshold one (the
+  // bar's own tooltips only anchor items in the bar window): above its
+  // parent, centred on centerX and kept inside the parent's width.
+  component HoverTip: Rectangle {
+    id: tip
+    property string text: ""
+    property real centerX: 0
+    z: 5
+    y: -height - Style.space(4)
+    x: Math.max(0, Math.min(parent.width - width, centerX - width / 2))
+    width: Math.min(parent.width, tipLabel.implicitWidth + 14)
+    height: tipLabel.implicitHeight + 8
+    radius: Math.max(2, Style.cornerRadius)
+    color: Commons.Color.tooltip.background
+    border.width: 1
+    border.color: Commons.Color.tooltip.border
+
+    Text {
+      id: tipLabel
+      anchors.centerIn: parent
+      width: Math.min(implicitWidth, tip.parent.width - 14)
+      wrapMode: Text.WordWrap
+      textFormat: Text.PlainText
+      text: tip.text
+      color: Commons.Color.tooltip.text
+      font.family: root.bar.fontFamily
+      font.pixelSize: Style.font.caption
     }
   }
 
